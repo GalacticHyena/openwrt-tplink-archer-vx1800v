@@ -1,20 +1,9 @@
 From: Community Contributor
 Subject: [PATCH] econet-eth: fix TX -EBUSY use-after-free, multi-queue stop/wake, and threaded NAPI lock
 
-1. In en75_dev_xmit(), do not free skb before returning NETDEV_TX_BUSY on
-   -EBUSY; freeing an skb and returning NETDEV_TX_BUSY causes qdisc requeue
-   to access freed memory (use-after-free -> kernel panic).
-2. All EN75_NUM_SOFT_QUEUES software TX queues share a single QDMA hardware
-   TX ring (q_tx[0]). Stop and wake all TX queues together under q->lock_bh
-   using a tx_stopped flag to avoid queue starvation and stop/wake races.
-3. In en75_poll_tx_complete(), use spinlock_bh instead of plain spinlock
-   since napi_dev->threaded is enabled (process context with softirqs on).
-4. Return -ENOMEM instead of positive 1 from en75_qdma_xmit() on
-   dma_mapping_error().
-
 --- a/econet_port.c
 +++ b/econet_port.c
-@@ -220,25 +220,21 @@ static netdev_tx_t en75_dev_xmit(struct sk_buff *skb, struct net_device *dev)
+@@ -215,25 +215,21 @@
  
  	ret = en75_qdma_xmit(port->qdma, skb, &msg, 0);
  
@@ -47,7 +36,7 @@ Subject: [PATCH] econet-eth: fix TX -EBUSY use-after-free, multi-queue stop/wake
  
 --- a/econet_qdma.c
 +++ b/econet_qdma.c
-@@ -59,6 +59,7 @@ struct en75_q_tx {
+@@ -59,6 +59,7 @@
  	/* FIFO of free entries because they complete out of order. */
  	u16				freelist_head;
  	u16				freelist_tail;
@@ -55,7 +44,7 @@ Subject: [PATCH] econet-eth: fix TX -EBUSY use-after-free, multi-queue stop/wake
  
  	/* Not modified after init */
  	struct en75_qdma		*qdma;
-@@ -480,7 +481,7 @@ static int en75_poll_tx_complete(struct napi_struct *napi, int budget)
+@@ -475,7 +476,7 @@
  		if (WARN_ON_ONCE(index >= q->ndesc))
  			continue;
  
@@ -64,7 +53,7 @@ Subject: [PATCH] econet-eth: fix TX -EBUSY use-after-free, multi-queue stop/wake
  
  		desc = q->desc[index];
  
-@@ -507,8 +508,10 @@ static int en75_poll_tx_complete(struct napi_struct *napi, int budget)
+@@ -502,8 +503,10 @@
  		txq = netdev_get_tx_queue(skb->dev,
  					  skb_get_queue_mapping(skb));
  		netdev_tx_completed_queue(txq, 1, skb->len);
@@ -77,7 +66,7 @@ Subject: [PATCH] econet-eth: fix TX -EBUSY use-after-free, multi-queue stop/wake
  
  		dev_kfree_skb_any(skb);
  	}
-@@ -548,18 +551,24 @@ int en75_qdma_xmit(struct en75_qdma *qdma, struct sk_buff *skb,
+@@ -543,18 +546,24 @@
  	guard(spinlock_bh)(&q->lock_bh);
  
  	index = q->freelist_head;
@@ -105,7 +94,7 @@ Subject: [PATCH] econet-eth: fix TX -EBUSY use-after-free, multi-queue stop/wake
  
  	desc = &q->desc[index];
  	WRITE_ONCE(desc->pkt_addr, addr);
-@@ -588,8 +597,12 @@ int en75_qdma_xmit(struct en75_qdma *qdma, struct sk_buff *skb,
+@@ -583,8 +592,13 @@
  		q->debug_tx_cnt[chq]++;
  	}
  

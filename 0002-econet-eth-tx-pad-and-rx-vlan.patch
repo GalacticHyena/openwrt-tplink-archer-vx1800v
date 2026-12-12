@@ -1,15 +1,9 @@
 From: Community Contributor
 Subject: [PATCH] econet-eth: pad short TX frames to 64B and restore RX VLAN tag
 
-1. Pad short TX frames (< 64 bytes, e.g. 36-byte PPPoE PADI frames on 802.1Q
-   VLANs) using skb_put_padto(skb, 64) in en75_dev_xmit() so downstream ONTs
-   and switches do not drop them as runt frames.
-2. Restore hardware-stripped 802.1Q VLAN tags on RX in en75_qdma_rx_pkt()
-   when is_erx_untag(&desc.msg.erx) is set.
-
 --- a/econet_port.c
 +++ b/econet_port.c
-@@ -200,6 +200,12 @@ static netdev_tx_t en75_dev_xmit(struct sk_buff *skb, struct net_device *dev)
+@@ -200,6 +200,12 @@
  
  	txq = netdev_get_tx_queue(dev, qid);
  
@@ -24,13 +18,15 @@ Subject: [PATCH] econet-eth: pad short TX frames to 64B and restore RX VLAN tag
  	if (skb_linearize(skb))
 --- a/econet_qdma.c
 +++ b/econet_qdma.c
-@@ -5,6 +5,7 @@
+@@ -3,6 +3,7 @@
+ #include <linux/netdevice.h>
  #include <net/page_pool/helpers.h>
  #include <linux/skbuff.h>
 +#include <linux/if_vlan.h>
  #include <linux/etherdevice.h>
  #include <net/dsa.h>
-@@ -198,8 +199,13 @@ static void en75_qdma_rx_pkt(struct en75_q_rx *q, int cpu_i)
+ #include <linux/platform_device.h>
+@@ -198,8 +199,12 @@
  	sport = get_erx_sport(&desc.msg.erx);
  	if (en75_rx_before_recv(q->qdma->eth, skb, sport))
  		dev_kfree_skb(skb);
@@ -43,4 +39,4 @@ Subject: [PATCH] econet-eth: pad short TX frames to 64B and restore RX VLAN tag
 +	}
  
  	return;
- }
+ 
