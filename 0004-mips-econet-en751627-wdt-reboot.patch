@@ -1,0 +1,42 @@
+From: Community Contributor
+Subject: [PATCH] mips: econet: add WDT Timer 5 fallback reboot for EN751627
+
+Writing BIT(31) to CR_AHB_RSTCR (0x1fb00040) alone does not reset
+EN751627 SoCs (such as TP-Link Archer VX1800v), causing `reboot` to
+fall through to "Reboot failed -- System halted".
+
+Follow the stock EN751627 kernel reset sequence by arming legacy
+Watchdog Timer 5 (0x1fbf0100 / 0x1fbf012c) for ~100ms and clearing
+BIT(2) of SCU register 0x1fb00074.
+
+--- a/arch/mips/econet/init.c
++++ b/arch/mips/econet/init.c
+@@ -20,6 +20,10 @@
+ 
+ #define CR_AHB_RSTCR		((void __iomem *)CKSEG1ADDR(0x1fb00040))
+ #define RESET			BIT(31)
++#define CR_AHB_SSR		((void __iomem *)CKSEG1ADDR(0x1fb00074))
++#define EN751221_REG_BUS	((void __iomem *)CKSEG1ADDR(0x1fb00284))
++#define CR_TIMER_CTL		((void __iomem *)CKSEG1ADDR(0x1fbf0100))
++#define CR_TIMER5_LDV		((void __iomem *)CKSEG1ADDR(0x1fbf012c))
+ 
+ #ifdef CONFIG_CPU_LITTLE_ENDIAN
+ #define UART_BASE		CKSEG1ADDR(0x1fbf0000)	/* LE: byte at offset 0 */
+@@ -30,7 +34,17 @@
+ 
+ static void hw_reset(char *command)
+ {
++	u32 bus_mhz = (ioread32(EN751221_REG_BUS) >> 12) & 0x3ff;
++	u32 ldv = bus_mhz ? (bus_mhz * 500U * 100U) : 0x00800000U;
++	u32 val;
++
+ 	iowrite32(RESET, CR_AHB_RSTCR);
++
++	iowrite32(0, CR_TIMER_CTL);
++	iowrite32(ldv, CR_TIMER5_LDV);
++	iowrite32(BIT(25) | BIT(13) | BIT(5), CR_TIMER_CTL);
++	val = ioread32(CR_AHB_SSR);
++	iowrite32(val & ~BIT(2), CR_AHB_SSR);
+ }
+ 
+ /* 1. Bring up early printk. */

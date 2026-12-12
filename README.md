@@ -44,8 +44,9 @@ Initial OpenWrt port (tested on OpenWrt SNAPSHOT, Linux 6.18.64, target `econet/
 
 ## What Works
 - Persistent cold boot from NAND (`tclinux_alt` + `openwrt_ubi`) while preserving stock `tclinux`
+- Clean software `reboot` via EN751627 Watchdog Timer 5 (`0004-mips-econet-en751627-wdt-reboot.patch`, verified on hardware)
 - Dual-band Wi-Fi 6 (`MT7915D` 2.4 GHz + 5 GHz via `mt7915e` + `mt7915_eeprom_dbdc.bin`)
-- Gigabit Ethernet (`econet,en751221-eth`, MAC read from `misc@0x4f100`)
+- Gigabit Ethernet (`econet,en751221-eth`, MAC read from `misc@0x4f100`; pinning Ethernet IRQ to CPU2 via `echo 4 > /proc/irq/24/smp_affinity` delivers 250+ Mbit/s PPPoE routing)
 - PPPoE over 802.1Q VLAN (tested on CETIN VLAN 848 with `0002-econet-eth-tx-pad-and-rx-vlan.patch`)
 - All 7 front-panel LEDs and both physical buttons
 - USB 3.0 host (`xhci-mtk`), LuCI, Tailscale (with `kmod-tun`)
@@ -53,18 +54,25 @@ Initial OpenWrt port (tested on OpenWrt SNAPSHOT, Linux 6.18.64, target `econet/
 ## Known Limitations / TODO for Upstream PR
 1. **VDSL2 / xDSL modem:** Not supported (proprietary EcoNet binary firmware/drivers).
 2. **DSA switch (`mt7530`):** `mt7530-mmio` for `econet,en7528-switch` hangs on `EN751627`. Currently uses `econet,en751221-eth` in dumb-switch mode (with `P4` = physical `WAN/LAN`, `P3` = `LAN1`, `P1` = `LAN3`). Full DSA support for EN751627's integrated MT7530 switch is still needed.
-3. **Software `reboot`:** Halts the SoC (`-- System halted`) instead of performing a hard reset; power-cycle is required until `syscon-reboot` / watchdog reset is wired in `en751627.dtsi`.
-4. **Wi-Fi EEPROM:** Uses default `mt7915_eeprom_dbdc.bin`; mapping the board-specific calibration data from `factory` is TODO.
+3. **Wi-Fi EEPROM:** Uses default `mt7915_eeprom_dbdc.bin`; mapping the board-specific calibration data from `factory` is TODO.
 
-## Important `econet-eth` Bug Found (`0002-econet-eth-tx-pad-and-rx-vlan.patch`)
-- `en75_dev_xmit()` did not pad short TX frames (< 64 bytes). 36-byte PPPoE PADI frames on 802.1Q VLANs were transmitted as runt frames and dropped by upstream ONTs. Adding `skb_put_padto(skb, 64)` fixed PPPoE discovery immediately.
-- `en75_qdma_rx_pkt()` did not restore hardware-untagged VLAN TCIs (`is_erx_untag()` / `get_erx_tci()`).
+## Important Upstream Bugs Found & Fixed
+- **`0002-econet-eth-tx-pad-and-rx-vlan.patch`:**
+  - `en75_dev_xmit()` did not pad short TX frames (< 64 bytes). 36-byte PPPoE PADI frames on 802.1Q VLANs were transmitted as runt frames and dropped by upstream ONTs. Adding `skb_put_padto(skb, 64)` fixed PPPoE discovery immediately.
+  - `en75_qdma_rx_pkt()` did not restore hardware-untagged VLAN TCIs (`is_erx_untag()` / `get_erx_tci()`).
+- **`0003-econet-eth-fix-tx-busy-uaf-and-napi-lock.patch`:**
+  - `en75_dev_xmit()` called `dev_kfree_skb_any(skb)` before returning `NETDEV_TX_BUSY` on `-EBUSY` (use-after-free when qdisc requeues the packet).
+  - `en75_poll_tx_complete()` used plain `spinlock` instead of `spinlock_bh` despite threaded NAPI (`napi_dev->threaded = true`), and only stopped/woke a single software TX queue despite all software queues sharing `q_tx[0]`.
+- **`0004-mips-econet-en751627-wdt-reboot.patch`:**
+  - Writing `BIT(31)` to `CR_AHB_RSTCR` (`0x1fb00040`) alone does not reset EN751627 (falls through to `Reboot failed -- System halted`).
+  - Matches the stock EN751627 kernel reset sequence by arming Watchdog Timer 5 (`0x1fbf0100` / `0x1fbf012c`, ~100 ms) and clearing `BIT(2)` of SCU `0x1fb00074`.
 
 ## Files Included
 - `0001-econet-en751627-add-tplink-archer-vx1800v.patch` — OpenWrt target patch (`en751627.mk` + DTS)
 - `en751627_tplink_archer-vx1800v.dts` — Standalone Device Tree source
-- `0002-econet-eth-tx-pad-and-rx-vlan.patch` — Upstream bugfix patch for `econet-eth`
-- `vx1800v_slave_kernel.bin` — Reference `tclinux_alt` kernel image (`512B ptag` + LZMA)
+- `0002-econet-eth-tx-pad-and-rx-vlan.patch` — Upstream bugfix patch for `econet-eth` (TX padding & RX VLAN tag)
+- `0003-econet-eth-fix-tx-busy-uaf-and-napi-lock.patch` — Upstream bugfix patch for `econet-eth` (TX `-EBUSY` UAF & NAPI lock)
+- `0004-mips-econet-en751627-wdt-reboot.patch` — EN751627 Watchdog Timer 5 hardware reboot fix (`arch/mips/econet/init.c`)
 
 ## Bootloader (`bldr>`) Notes
 - Interrupt boot on UART (`115200 8N1`) at `Press any key`.
